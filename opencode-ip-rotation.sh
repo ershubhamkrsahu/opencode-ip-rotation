@@ -317,10 +317,15 @@ def pick_free_port_pair(start):
     raise ValueError("no free port pair found")
 
 
+DIRECT_LABEL = "direct (this device)"
+
+
 def normalize_proxy(raw):
     raw = raw.strip()
     if not raw:
         raise ValueError("empty proxy")
+    if raw.lower() in ("direct", "local", "direct://", "local://"):
+        return "direct://"
     if "://" not in raw:
         if raw.count(":") == 3:
             host, port, user, password = raw.split(":", 3)
@@ -346,6 +351,8 @@ def normalize_proxy(raw):
 def mask_proxy(url):
     try:
         p = urllib.parse.urlsplit(url)
+        if p.scheme.lower() in ("direct", "local"):
+            return DIRECT_LABEL
         host = p.hostname or "?"
         if ":" in host and not host.startswith("["):
             host = "[%s]" % host
@@ -373,6 +380,8 @@ def parse_proxy_url(url):
     scheme = p.scheme.lower()
     username = urllib.parse.unquote(p.username or "")
     password = urllib.parse.unquote(p.password or "")
+    if scheme in ("direct", "local"):
+        return Upstream("direct", label=DIRECT_LABEL)
     if scheme in ("http", "https"):
         port = p.port or (443 if scheme == "https" else 80)
         return Upstream("http", p.hostname, port, username, password, scheme == "https", mask_proxy(url))

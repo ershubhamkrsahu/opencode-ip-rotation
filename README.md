@@ -11,7 +11,7 @@ Built after reviewing [`e2sy/arcode-opensource`](https://github.com/e2sy/arcode-
 - Installed on 2026-12-22 for `legion`.
 - OpenCode found: `/usr/bin/opencode` (`opencode v2.5.1`).
 - Wrapper installed at `~/.local/bin/opencode` (first in `PATH`).
-- Mode: `proxy-pool` with two authenticated upstream HTTP proxies.
+- Mode: `proxy-pool` with two authenticated upstream HTTP proxies plus this device (`direct://`).
 - Rotator daemon: starts lazily when a non-direct mode is used.
 - Existing `~/.config/opencode` and OpenCode itself are untouched.
 - Proxy URLs and passwords are stored only in the mode-`600` local config; they are not committed to git.
@@ -87,7 +87,24 @@ Common non-interactive commands:
 ./opencode-ip-rotation.sh uninstall [--yes]
 ```
 
-Proxy input accepts full URLs (`http://user:pass@host:8080`, `socks5://host:1080`, `socks5h://...`, `socks4://...`) or `host:port` / `host:port:user:pass`. Credentials are masked in lists, logs, and status output, and config files are created with mode `600`.
+Proxy input accepts full URLs (`http://user:pass@host:8080`, `socks5://host:1080`, `socks5h://...`, `socks4://...`), `host:port` / `host:port:user:pass`, or the special `direct://` entry for this device's own internet connection. A pool can mix proxies and `direct://`, and the device entry participates in rotation, quota failover, burning and recovery just like a proxy. Credentials are masked in lists, logs, and status output, and config files are created with mode `600`.
+
+Example pool with your own device included:
+
+```bash
+opencode-ip-rotation proxies add \
+  'http://USER:PASS@SERVER_A:PORT' \
+  'http://USER:PASS@SERVER_B:PORT' \
+  'direct://'
+
+opencode-ip-rotation mode proxy-pool
+opencode-ip-rotation probe
+opencode-ip-rotation rotate
+opencode-ip-rotation probe
+```
+
+Rotation cycles through `server A -> server B -> direct (this device) -> ...`.
+`direct://` opens connections straight from this machine with no upstream proxy.
 
 After configuration, just run `opencode` normally:
 
@@ -102,7 +119,7 @@ opencode run -m provider/model "hello"
 1. **Wrapper** — `~/.local/bin/opencode` shadows the system binary. In `direct` mode (or when disabled) it simply `exec`s the real OpenCode unchanged. In a rotating mode it starts the local daemon lazily, exports `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` (and lowercase variants) pointing at the daemon, keeps localhost/loopback in `NO_PROXY`, and launches OpenCode with `--standalone` where supported so the traffic does not escape through OpenCode's pre-existing background service.
 2. **Rotating proxy daemon** — `~/.local/share/opencode-ip-rotation/rotator.py` is a Python-stdlib HTTP/CONNECT proxy on `127.0.0.1:38471` with a local JSON control API on `127.0.0.1:38472`. It supports:
    - `direct`: normal connection.
-   - `proxy-pool`: HTTP/HTTPS CONNECT proxies, SOCKS5 / SOCKS5h (remote DNS) and SOCKS4; manual rotate, proactive rotate every N requests, automatic failover that marks dead proxies as burnt, cooldown and hourly rotation cap.
+   - `proxy-pool`: HTTP/HTTPS CONNECT proxies, SOCKS5 / SOCKS5h (remote DNS), SOCKS4, and `direct://` (this device's own connection) in the same rotation pool; manual rotate, proactive rotate every N requests, automatic failover that marks dead proxies as burnt, quota-exhausted cooldown, and hourly rotation cap.
    - `tor`: Tor SOCKS5 with stream-isolated credentials (`IsolateSOCKSAuth` style username/password unique per rotation; default `127.0.0.1:9050`). Rotating changes the identity used for new connections; `tor` must be installed and running.
    - Happy-Eyeballs-style parallel connect across IPv4/IPv6 DNS results so blackholed IPv6 routes do not stall requests.
    - Control endpoints `/status`, `/health`, `/rotate`, `/probe`, `/clear-burnt`, `/clear-history`, `/stop`.
@@ -143,11 +160,19 @@ and adds `./switch-proxy` to `plugins` in `~/.config/opencode/cli.json`
 /switch-proxy
 ```
 
-Each run rotates to the next available upstream proxy. The command is also
-available from the command palette. If it does not appear immediately, run
-`/reload` in OpenCode or restart the TUI. The plugin reads `OIPR_PORT` from
-`~/.config/opencode-ip-rotation/env` and falls back to the default control port
-`38472`.
+Each run rotates to the next available pool entry (including `direct://`, this
+device, when present) and probes the new egress IP. The command is also available from the command palette. If it does not
+appear immediately, run `/reload` in OpenCode or restart the TUI. The plugin
+reads `OIPR_PORT` from `~/.config/opencode-ip-rotation/env` and falls back to
+the default control port `38472`.
+
+An OpenCode process started before proxy mode was enabled, or launched without
+the wrapper, keeps its original direct network path. `/switch-proxy` detects
+this and shows a warning toast; exit that TUI and relaunch it with `opencode`
+(through the wrapper) to route its traffic through the rotator. Note that
+`/stats` inside OpenCode shows cumulative local usage statistics
+(tokens/sessions/cost from OpenCode's local database), not the active egress IP
+or remaining provider quota, so it does not reset when you switch proxies.
 
 Uninstall the command only:
 
@@ -294,6 +319,7 @@ All destructive tests used temporary `HOME`/XDG directories; the real user setup
 - **Port collision**: default port pair is `38471/38472`; install auto-picks the next free pair when occupied (verified against a busy port), and `set listen_port` rejects busy/invalid pairs.
 - **UX**: interactive main menu, configure flow, maintenance submenu, and `--yes` install/uninstall flows tested.
 - **TUI slash command**: `/switch-proxy` verified inside a standalone OpenCode TUI; it rotated the active proxy, updated rotation history with reason `slash /switch-proxy`, and displayed the success toast without sending a model prompt.
+- **Device entry in pool**: `direct://` verified in a mixed 3-entry pool; probes cycled through both server proxies and the device's own ISP IP, then back to the first proxy. Quota-exhaustion handling treats `direct://` like any other pool entry.
 
 ## Notes and limits
 

@@ -62,8 +62,24 @@ function postControl(route, body) {
 
 function showToast(context, opts) {
   try {
-    context.ui.toast.show({ duration: 4000, ...opts });
+    context.ui.toast.show({ duration: 5000, ...opts });
   } catch {}
+}
+
+function tuiUsesRotator() {
+  const proxyPort = controlPort() - 1;
+  const proxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy ||
+    "";
+  return (
+    proxy.includes(`127.0.0.1:${proxyPort}`) ||
+    proxy.includes(`localhost:${proxyPort}`)
+  );
 }
 
 export default Plugin.define({
@@ -87,11 +103,30 @@ export default Plugin.define({
               const detail =
                 (res.result && res.result.detail) ||
                 (res.ok ? "Switched to next proxy" : res.detail || "No available proxy");
+              let message = detail;
+              if (res.ok) {
+                try {
+                  const probe = await postControl("/probe", {});
+                  if (probe.ok && probe.ip) {
+                    const where = probe.loc ? ` (${probe.loc})` : "";
+                    message += ` · egress ${probe.ip}${where}`;
+                  }
+                } catch {}
+              }
+              const routed = tuiUsesRotator();
               showToast(context, {
                 title: res.ok ? "Proxy switched" : "Proxy not switched",
-                message: detail,
+                message,
                 variant: res.ok ? "success" : "error",
               });
+              if (!routed) {
+                showToast(context, {
+                  title: "This OpenCode TUI is not using the proxy",
+                  message:
+                    "It was started without the proxy environment. Exit OpenCode and launch it with `opencode` again.",
+                  variant: "error",
+                });
+              }
             } catch (err) {
               showToast(context, {
                 title: "Proxy switch failed",
