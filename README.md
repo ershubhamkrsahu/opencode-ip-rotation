@@ -123,6 +123,46 @@ The local proxy and control API bind only to loopback. Kill/restart of the daemo
 | Electron UI, PTY terminal, themes, icons, desktop entry, updater, document preview, license patch | Intentionally omitted |
 | Windows-only Tor/WireProxy/curl-impersonate helpers | Not used; proxy is built-in Python stdlib |
 
+## Switch proxy from inside the OpenCode TUI (`/switch-proxy`)
+
+A small TUI plugin adds a `/switch-proxy` slash command. It calls the local
+loopback rotator control API directly and shows a toast such as
+`Switched proxy #1 -> #2` — it does **not** submit a prompt or call a model.
+
+Install or update it locally (user-local, no `sudo`):
+
+```bash
+./install-switch-proxy.sh
+```
+
+That copies `switch-proxy/tui.js` to `~/.config/opencode/switch-proxy/tui.js`
+and adds `./switch-proxy` to `plugins` in `~/.config/opencode/cli.json`
+(preserving all other settings). Then, inside OpenCode:
+
+```text
+/switch-proxy
+```
+
+Each run rotates to the next available upstream proxy. The command is also
+available from the command palette. If it does not appear immediately, run
+`/reload` in OpenCode or restart the TUI. The plugin reads `OIPR_PORT` from
+`~/.config/opencode-ip-rotation/env` and falls back to the default control port
+`38472`.
+
+Uninstall the command only:
+
+```bash
+./install-switch-proxy.sh --uninstall
+```
+
+Other rotation options remain available outside the TUI:
+
+```bash
+opencode-ip-rotation rotate
+opencode-ip-rotation probe
+opencode-ip-rotation status
+```
+
 ## Running your own authenticated upstream proxies
 
 Any reachable HTTP/HTTPS/SOCKS proxy works as an upstream. To turn a small
@@ -253,6 +293,7 @@ All destructive tests used temporary `HOME`/XDG directories; the real user setup
 - **Backup/restore**: pre-existing wrapper files with modes `750` and `644` were restored byte-for-byte with original permissions; `~/.config/opencode` stayed unchanged.
 - **Port collision**: default port pair is `38471/38472`; install auto-picks the next free pair when occupied (verified against a busy port), and `set listen_port` rejects busy/invalid pairs.
 - **UX**: interactive main menu, configure flow, maintenance submenu, and `--yes` install/uninstall flows tested.
+- **TUI slash command**: `/switch-proxy` verified inside a standalone OpenCode TUI; it rotated the active proxy, updated rotation history with reason `slash /switch-proxy`, and displayed the success toast without sending a model prompt.
 
 ## Notes and limits
 
