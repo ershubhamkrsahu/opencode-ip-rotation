@@ -147,6 +147,7 @@ import shlex
 import signal
 import socket
 import socketserver
+import sqlite3
 import ssl
 import sys
 import threading
@@ -766,8 +767,55 @@ class RuntimeState:
         self.last_rotation = None
         self.stop_event = threading.Event()
         self.next_history_id = 1
+        self.segments_path = os.path.join(state_dir, "segments.json")
+        self.segments = self._load_segments()
+        self._record_segment_locked(self._active_label_locked())
 
     # --- proxy selection -------------------------------------------------
+    def _load_segments(self):
+        try:
+            with open(self.segments_path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return [s for s in data if isinstance(s, dict) and "at" in s and "proxy" in s]
+        except Exception:
+            pass
+        return []
+
+    def _save_segments_locked(self):
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            tmp = self.segments_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.segments, f)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self.segments_path)
+        except Exception:
+            pass
+
+    def _active_label_locked(self):
+        mode = self._mode()
+        if mode == "direct":
+            return "direct"
+        if mode == "tor":
+            return "tor:" + self.tor_identity[:8]
+        proxies = self._proxy_list()
+        if not proxies:
+            return "-"
+        return mask_proxy(proxies[self.active_index % len(proxies)])
+
+    def _record_segment_locked(self, label):
+        if not label or label == "-":
+            return
+        if self.segments and self.segments[-1].get("proxy") == label:
+            return
+        self.segments.append({"at": time.time(), "proxy": label})
+        if len(self.segments) > 5000:
+            self.segments = self.segments[-5000:]
+        self._save_segments_locked()
     def _mode(self):
         return self.cfg.get("mode", "direct")
 
@@ -892,6 +940,7 @@ class RuntimeState:
                 True, reason, "tor:" + old[:8], "tor:" + self.tor_identity[:8],
                 "New isolated Tor SOCKS credentials (new circuit for new connections)", "tor",
             )
+            self._record_segment_locked("tor:" + self.tor_identity[:8])
             self.last_rotation_at = now
             self.rotation_times.append(now)
             self.routed_since_rotate = 0
@@ -924,6 +973,7 @@ class RuntimeState:
                 True, reason, old_label, new_label,
                 "Switched proxy #%d -> #%d" % (old_idx + 1, next_idx + 1), "proxy-pool",
             )
+            self._record_segment_locked(new_label)
             self.last_rotation_at = now
             self.rotation_times.append(now)
             self.routed_since_rotate = 0
@@ -985,6 +1035,7 @@ class RuntimeState:
                 new_label = mask_proxy(proxies[next_idx])
                 detail = "Marked proxy #%d quota-exhausted; switched to #%d" % (old_idx + 1, next_idx + 1)
                 entry = self._append_history_locked(True, reason, old_label, new_label, detail, "proxy-pool")
+                self._record_segment_locked(new_label)
                 self.last_rotation_at = now
                 self.rotation_times.append(now)
                 res = {"ok": True, "result": entry, "quota_exhausted": len(self.quota_exhausted), "detail": detail}
@@ -1016,6 +1067,8 @@ class RuntimeState:
                         if proxies and proxies[idx] in self.burnt:
                             self.burnt.discard(proxies[idx])
                         self._record_usage_locked(proxies[idx] if idx < len(proxies) else spec.label)
+                        if idx < len(proxies):
+                            self._record_segment_locked(mask_proxy(proxies[idx]))
                     else:
                         self._record_usage_locked(spec.label)
                 return sock, spec.label
@@ -1193,6 +1246,77 @@ class RuntimeState:
                 "uptime_seconds": int(time.time() - self.started_at),
             }
 
+    def quota_report(self):
+        data = self.status()
+        with self.lock:
+            segments = sorted(self.segments, key=lambda s: float(s.get("at") or 0))
+        now = time.time()
+        day_start = (int(now) // 86400) * 86400
+        data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        db_path = os.path.join(data_home, "opencode", "opencode.db")
+        zero = lambda: {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0, "total": 0}
+        usage = {}
+        grand_total = 0
+        db_ok = False
+        db_error = None
+        if os.path.isfile(db_path):
+            try:
+                con = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(db_path), uri=True, timeout=2)
+                cur = con.cursor()
+                cur.execute(
+                    "select time_created, data from session_message "
+                    "where type='assistant' and time_created >= ? order by time_created",
+                    (int(day_start) * 1000,),
+                )
+                seg_idx = -1
+                for i, seg in enumerate(segments):
+                    if float(seg.get("at") or 0) <= day_start:
+                        seg_idx = i
+                    else:
+                        break
+                for tc, raw in cur.fetchall():
+                    ts = float(tc or 0) / 1000.0
+                    while seg_idx + 1 < len(segments) and float(segments[seg_idx + 1].get("at") or 0) <= ts:
+                        seg_idx += 1
+                    label = segments[seg_idx]["proxy"] if seg_idx >= 0 else "before tracking"
+                    try:
+                        msg = json.loads(raw)
+                    except Exception:
+                        continue
+                    tokens = msg.get("tokens") or {}
+                    def n(v):
+                        try:
+                            return max(0, int(v or 0))
+                        except Exception:
+                            return 0
+                    cache = tokens.get("cache") or {}
+                    row = usage.setdefault(label, zero())
+                    vals = {
+                        "input": n(tokens.get("input")),
+                        "output": n(tokens.get("output")),
+                        "reasoning": n(tokens.get("reasoning")),
+                        "cache_read": n(cache.get("read")),
+                        "cache_write": n(cache.get("write")),
+                    }
+                    vals["total"] = sum(vals.values())
+                    for k, v in vals.items():
+                        row[k] += v
+                    grand_total += vals["total"]
+                con.close()
+                db_ok = True
+            except Exception as exc:
+                db_error = str(exc)
+        pool = data.get("pool") or []
+        for item in pool:
+            item["tokens_today"] = usage.pop(item.get("proxy"), zero())
+        untracked = usage.pop("before tracking", zero())
+        data["tokens_today_total"] = grand_total
+        data["tokens_today_untracked"] = untracked
+        data["tokens_today_other"] = usage
+        data["db_ok"] = db_ok
+        data["db_error"] = db_error
+        return data
+
 
 class ThreadingProxyServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
@@ -1220,6 +1344,8 @@ class ControlHandler(BaseHTTPRequestHandler):
         state = self.server.state
         if path in ("/status", "/"):
             self._send(200, state.status())
+        elif path == "/quota":
+            self._send(200, state.quota_report())
         elif path == "/health":
             self._send(200, {"ok": True})
         else:
@@ -2085,7 +2211,7 @@ PY
 do_quota() {
     ensure_running_for_control
     local response
-    response=$(control_get /status 15 || true)
+    response=$(control_get /quota 15 || true)
     if [ -z "$response" ]; then
         err "Could not reach rotator at $(control_url). Check $LOG_FILE"
         return 1
@@ -2099,24 +2225,46 @@ except Exception:
 if d.get("mode") != "proxy-pool":
     print("Mode is %s; quota tracking applies to proxy-pool mode." % d.get("mode"))
     raise SystemExit(0)
+def fmt_count(v):
+    v = int(v or 0)
+    if v >= 1000000:
+        return "%.2fm" % (v / 1000000.0)
+    if v >= 1000:
+        return "%.1fk" % (v / 1000.0)
+    return str(v)
 now = time.time()
 reset_at = d.get("quota_resets_at") or 0
 left = max(0, int(reset_at - now))
 print("Free-model quota window: %s UTC (resets in %dh %02dm)" % (
     d.get("utc_day", "?"), left // 3600, (left % 3600) // 60))
 print("Remaining free requests are not exposed by OpenCode; it only reports")
-print("when a network's daily limit is hit. Requests below are local counts")
-print("routed through each pool entry today (UTC).")
+print("when a network's daily limit is hit. Tokens are read from OpenCode's")
+print("local database and attributed to the proxy active at that time (UTC).")
+if not d.get("db_ok") and d.get("db_error"):
+    print("Could not read OpenCode token database: %s" % d.get("db_error"))
 print("")
-print("  #  Entry                              Today  Status")
+print("  #  Entry                              Conns  Tokens today  Status")
 for item in d.get("pool") or []:
     status = "active" if item.get("active") else "standby"
     if item.get("quota_exhausted"):
         status = "quota-exhausted (cooldown until reset/24h)"
     elif not item.get("available"):
         status = "burnt"
-    print("  %-2s %-34s %-6s %s" % (
-        item.get("index"), item.get("proxy"), item.get("requests_today", 0), status))
+    tok = item.get("tokens_today") or {}
+    print("  %-2s %-34s %-6s %-13s %s" % (
+        item.get("index"), item.get("proxy"), item.get("requests_today", 0),
+        fmt_count(tok.get("total", 0)), status))
+    if tok.get("total", 0):
+        print("     in %s · out %s · reasoning %s · cache %s" % (
+            fmt_count(tok.get("input", 0)), fmt_count(tok.get("output", 0)),
+            fmt_count(tok.get("reasoning", 0)),
+            fmt_count((tok.get("cache_read") or 0) + (tok.get("cache_write") or 0))))
+untracked = d.get("tokens_today_untracked") or {}
+if untracked.get("total", 0):
+    print("")
+    print("  Earlier today before tracking: %s tokens" % fmt_count(untracked.get("total", 0)))
+print("")
+print("  Total assistant tokens today: %s" % fmt_count(d.get("tokens_today_total", 0)))
 PY
 }
 

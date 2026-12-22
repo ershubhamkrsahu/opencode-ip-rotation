@@ -67,8 +67,17 @@ opencode-ip-rotation quota
 ```
 
 This shows the current UTC day window, each pool entry (`server 1`, `server 2`,
-`direct`), how many requests the rotator actually routed through it today, and
-whether it is active, standby, burnt, or quota-exhausted.
+`direct`), how many connections the rotator routed through it today, tokens
+used today through it, and whether it is active, standby, burnt, or
+quota-exhausted. Token counts come from OpenCode's local database
+(`session_message` assistant token fields) and are attributed to whichever pool
+entry was active at each message's timestamp. Rotation switches are persisted
+in `~/.local/state/opencode-ip-rotation/segments.json` (mode `600`, masked proxy
+labels only) so attribution survives daemon restarts. Usage from earlier in the
+day before tracking began is shown separately.
+
+The same report is available in the TUI with `/quota` and through the control
+API at `GET http://127.0.0.1:38472/quota`.
 
 There is **no official "tokens remaining" counter** for OpenCode's free models.
 The free tier is a daily request cap enforced per network/IP, reset at 00:00
@@ -166,9 +175,14 @@ The local proxy and control API bind only to loopback. Kill/restart of the daemo
 
 ## Switch proxy from inside the OpenCode TUI (`/switch-proxy`)
 
-A small TUI plugin adds a `/switch-proxy` slash command. It calls the local
-loopback rotator control API directly and shows a toast such as
-`Switched proxy #1 -> #2` — it does **not** submit a prompt or call a model.
+A small TUI plugin adds two slash commands:
+
+- `/switch-proxy` — calls the local loopback rotator control API directly and
+  shows a toast such as `Switched proxy #1 -> #2` — it does **not** submit a
+  prompt or call a model.
+- `/quota` — opens a dialog with the current UTC quota window, each pool entry's
+  connections and tokens used today, token breakdown (input / output / reasoning
+  / cache), and active or quota-exhausted status.
 
 Install or update it locally (user-local, no `sudo`):
 
@@ -343,6 +357,7 @@ All destructive tests used temporary `HOME`/XDG directories; the real user setup
 - **Port collision**: default port pair is `38471/38472`; install auto-picks the next free pair when occupied (verified against a busy port), and `set listen_port` rejects busy/invalid pairs.
 - **UX**: interactive main menu, configure flow, maintenance submenu, and `--yes` install/uninstall flows tested.
 - **TUI slash command**: `/switch-proxy` verified inside a standalone OpenCode TUI; it rotated the active proxy, updated rotation history with reason `slash /switch-proxy`, and displayed the success toast without sending a model prompt.
+- **TUI quota command**: `/quota` verified inside a standalone OpenCode TUI; it opened the usage dialog showing the quota window and per-entry tokens. CLI `quota` matched the `/quota` control endpoint, with a real model request's tokens attributed to the active proxy.
 - **Device entry in pool**: `direct://` verified in a mixed 3-entry pool; probes cycled through both server proxies and the device's own ISP IP, then back to the first proxy. Quota-exhaustion handling treats `direct://` like any other pool entry.
 - **Usage view**: `quota` verified against the live rotator; a routed request incremented the active entry's daily count, and rotation moved the `active` marker to the next entry.
 

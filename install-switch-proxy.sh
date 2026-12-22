@@ -46,7 +46,7 @@ else:
     print("%s not present in %s" % (entry, path))
 PY
     fi
-    echo "Uninstalled /switch-proxy (reload/restart the OpenCode TUI)."
+    echo "Uninstalled /switch-proxy and /quota (reload/restart the OpenCode TUI)."
     exit 0
 fi
 
@@ -80,6 +80,6 @@ else:
     print("%s already present in %s" % (entry, path))
 PY
 
-echo "Installed /switch-proxy at $PLUGIN_DST"
-echo "In OpenCode, type /switch-proxy and press Enter to rotate to the next proxy."
-echo "If the command is not listed yet, run /reload in OpenCode or restart the TUI."
+echo "Installed /switch-proxy and /quota at $PLUGIN_DST"
+echo "In OpenCode, type /switch-proxy to rotate to the next proxy, or /quota to see per-proxy usage."
+echo "If the commands are not listed yet, run /reload in OpenCode or restart the TUI."

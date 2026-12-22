@@ -60,6 +60,79 @@ function postControl(route, body) {
   });
 }
 
+function getControl(route) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: controlPort(),
+        path: route,
+        method: "GET",
+        timeout: 20000,
+      },
+      (res) => {
+        let data = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (data += chunk));
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(data || "{}");
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              reject(new Error(parsed.error || `control API HTTP ${res.statusCode}`));
+              return;
+            }
+            resolve(parsed);
+          } catch (err) {
+            reject(new Error(`invalid control API response: ${err.message}`));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("control API timed out")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+function formatCount(value) {
+  const v = Number(value) || 0;
+  if (v >= 1000000) return `${(v / 1000000).toFixed(2)}m`;
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+  return String(Math.round(v));
+}
+
+function formatQuota(d) {
+  if (d.mode !== "proxy-pool") {
+    return `Mode is ${d.mode}; quota tracking applies to proxy-pool mode.`;
+  }
+  const left = Math.max(0, Math.floor((Number(d.quota_resets_at) || 0) - Date.now() / 1000));
+  const lines = [];
+  lines.push(`Free quota window ${d.utc_day || "?"} UTC · resets in ${Math.floor(left / 3600)}h ${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}m`);
+  if (!d.db_ok && d.db_error) lines.push(`Token DB unavailable: ${d.db_error}`);
+  lines.push("");
+  for (const item of d.pool || []) {
+    let status = item.active ? "active" : "standby";
+    if (item.quota_exhausted) status = "quota-exhausted";
+    else if (!item.available) status = "burnt";
+    const tok = item.tokens_today || {};
+    lines.push(`#${item.index} ${item.proxy}`);
+    lines.push(`   ${status} · ${item.requests_today || 0} reqs · ${formatCount(tok.total || 0)} tokens today`);
+    if (tok.total) {
+      const cache = (Number(tok.cache_read) || 0) + (Number(tok.cache_write) || 0);
+      lines.push(`   in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · reasoning ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`);
+    }
+  }
+  const untracked = d.tokens_today_untracked || {};
+  if (untracked.total) {
+    lines.push("");
+    lines.push(`Earlier today before tracking: ${formatCount(untracked.total)} tokens`);
+  }
+  lines.push("");
+  lines.push(`Total assistant tokens today: ${formatCount(d.tokens_today_total || 0)}`);
+  lines.push("OpenCode does not expose remaining free requests; the cap is per network/IP and resets at 00:00 UTC.");
+  return lines.join("\n");
+}
+
 function showToast(context, opts) {
   try {
     context.ui.toast.show({ duration: 5000, ...opts });
@@ -133,6 +206,31 @@ export default Plugin.define({
                 message: `${err.message}. Is the OpenCode IP Rotation daemon running?`,
                 variant: "error",
               });
+            }
+          },
+        },
+        {
+          id: "opencode-ip-rotation.quota",
+          title: "Proxy quota & token usage (OpenCode IP Rotation)",
+          group: "OpenCode IP Rotation",
+          palette: true,
+          suggested: true,
+          slash: { name: "quota", arguments: false },
+          enabled: () => true,
+          run: async () => {
+            try {
+              const data = await getControl("/quota");
+              await context.ui.dialog.alert({
+                title: "Proxy quota & usage",
+                message: formatQuota(data),
+              });
+            } catch (err) {
+              try {
+                await context.ui.dialog.alert({
+                  title: "Proxy quota unavailable",
+                  message: `${err.message}. Is the OpenCode IP Rotation daemon running?`,
+                });
+              } catch {}
             }
           },
         },
