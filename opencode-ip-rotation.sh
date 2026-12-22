@@ -2315,36 +2315,51 @@ def fmt_count(v):
 now = time.time()
 reset_at = d.get("quota_resets_at") or 0
 left = max(0, int(reset_at - now))
-print("Free-model quota window: %s UTC (resets in %dh %02dm)" % (
+print("Free quota · %s UTC · resets in %dh %02dm" % (
     d.get("utc_day", "?"), left // 3600, (left % 3600) // 60))
-print("Remaining free requests are not exposed by OpenCode; it only reports")
-print("when a network's daily limit is hit. Tokens are read from OpenCode's")
-print("local database and attributed to the proxy active at that time (UTC).")
 if not d.get("db_ok") and d.get("db_error"):
     print("Could not read OpenCode token database: %s" % d.get("db_error"))
 print("")
-print("  #  Entry                              Conns  Tokens today  Status")
-for item in d.get("pool") or []:
+def clean(value):
+    text = str(value or "?")
+    return text[:23] + "…" if len(text) > 24 else text
+pool = d.get("pool") or []
+col = min(28, max(12, *[len(clean(item.get("proxy"))) + 2 for item in pool])) if pool else 12
+bar = lambda left, mid, right: left + "─" * (col + 2) + mid + "─" * 10 + mid + "─" * 9 + mid + "─" * 6 + right
+print(bar("┌", "┬", "┐"))
+print("│ %s │ %s │ %s │ %s │" % ("Proxy".ljust(col), "Status".ljust(8), "Tokens".rjust(7), "Reqs".rjust(4)))
+print(bar("├", "┼", "┤"))
+breakdown = []
+for item in pool:
     status = "active" if item.get("active") else "standby"
+    marker = "●" if item.get("active") else "○"
     if item.get("quota_exhausted"):
-        status = "quota-exhausted (cooldown until reset/24h)"
+        status, marker = "quota", "⊘"
     elif not item.get("available"):
-        status = "burnt"
+        status, marker = "burnt", "✕"
     tok = item.get("tokens_today") or {}
-    print("  %-2s %-34s %-6s %-13s %s" % (
-        item.get("index"), item.get("proxy"), item.get("requests_today", 0),
-        fmt_count(tok.get("total", 0)), status))
+    name = clean(item.get("proxy"))
+    print("│ %s │ %s │ %s │ %s │" % (
+        (marker + " " + name).ljust(col), status.ljust(8),
+        fmt_count(tok.get("total", 0)).rjust(7), str(item.get("requests_today", 0)).rjust(4)))
     if tok.get("total", 0):
-        print("     in %s · out %s · reasoning %s · cache %s" % (
-            fmt_count(tok.get("input", 0)), fmt_count(tok.get("output", 0)),
+        breakdown.append("  %s %s: in %s · out %s · rsn %s · cache %s" % (
+            marker, name, fmt_count(tok.get("input", 0)), fmt_count(tok.get("output", 0)),
             fmt_count(tok.get("reasoning", 0)),
             fmt_count((tok.get("cache_read") or 0) + (tok.get("cache_write") or 0))))
+print(bar("└", "┴", "┘"))
+if breakdown:
+    print("")
+    print("Token breakdown")
+    for line in breakdown:
+        print(line)
+print("")
+print("Total today  %s tokens" % fmt_count(d.get("tokens_today_total", 0)))
 untracked = d.get("tokens_today_untracked") or {}
 if untracked.get("total", 0):
-    print("")
-    print("  Earlier today before tracking: %s tokens" % fmt_count(untracked.get("total", 0)))
+    print("Before tracking  %s tokens" % fmt_count(untracked.get("total", 0)))
 print("")
-print("  Total assistant tokens today: %s" % fmt_count(d.get("tokens_today_total", 0)))
+print("● active   ○ standby   ⊘ quota-exhausted   ✕ burnt")
 PY
 }
 

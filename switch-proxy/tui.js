@@ -108,11 +108,22 @@ function formatQuota(d) {
   const left = Math.max(0, Math.floor((Number(d.quota_resets_at) || 0) - Date.now() / 1000));
   const reset = `${Math.floor(left / 3600)}h ${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}m`;
   const pool = d.pool || [];
-  const col = Math.max(12, ...pool.map((item) => String(item.proxy || "?").length));
+  const clean = (value) => {
+    const name = String(value || "?");
+    return name.length > 24 ? `${name.slice(0, 23)}…` : name;
+  };
+  const col = Math.min(28, Math.max(12, ...pool.map((item) => clean(item.proxy).length + 2)));
+  const bar = (left, mid, right) => `${left}${"─".repeat(col + 2)}${mid}${"─".repeat(10)}${mid}${"─".repeat(9)}${mid}${"─".repeat(6)}${right}`;
   const lines = [];
   lines.push(`Free quota · ${d.utc_day || "?"} UTC · resets in ${reset}`);
-  lines.push("─".repeat(Math.min(56, col + 34)));
-  if (!d.db_ok && d.db_error) lines.push(`Token DB unavailable: ${d.db_error}`);
+  lines.push("");
+  lines.push(bar("┌", "┬", "┐"));
+  lines.push(`│ ${"Proxy".padEnd(col)} │ ${"Status".padEnd(8)} │ ${"Tokens".padStart(7)} │ ${"Reqs".padStart(4)} │`);
+  lines.push(bar("├", "┼", "┤"));
+  if (!d.db_ok && d.db_error) {
+    lines.push(`│ ${`DB unavailable: ${d.db_error}`.slice(0, col + 28).padEnd(col + 28)} │`);
+  }
+  const breakdown = [];
   for (const item of pool) {
     let status = item.active ? "active" : "standby";
     let marker = item.active ? "●" : "○";
@@ -124,23 +135,31 @@ function formatQuota(d) {
       marker = "✕";
     }
     const tok = item.tokens_today || {};
-    const name = String(item.proxy || "?");
+    const name = clean(item.proxy);
     lines.push(
-      `${marker} ${name.padEnd(col)}  ${status.padEnd(8)} ${formatCount(tok.total || 0).padStart(7)} tok · ${item.requests_today || 0} reqs`,
+      `│ ${`${marker} ${name}`.padEnd(col)} │ ${status.padEnd(8)} │ ${formatCount(tok.total || 0).padStart(7)} │ ${String(item.requests_today || 0).padStart(4)} │`,
     );
     if (tok.total) {
       const cache = (Number(tok.cache_read) || 0) + (Number(tok.cache_write) || 0);
-      lines.push(
-        `  ↳ in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · rsn ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`,
+      breakdown.push(
+        `  ${marker} ${name}: in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · rsn ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`,
       );
     }
   }
-  lines.push("─".repeat(Math.min(56, col + 34)));
+  lines.push(bar("└", "┴", "┘"));
+  if (breakdown.length) {
+    lines.push("");
+    lines.push("Token breakdown");
+    lines.push(...breakdown);
+  }
+  lines.push("");
   lines.push(`Total today  ${formatCount(d.tokens_today_total || 0)} tokens`);
   const untracked = d.tokens_today_untracked || {};
   if (untracked.total) {
     lines.push(`Before tracking  ${formatCount(untracked.total)} tokens`);
   }
+  lines.push("");
+  lines.push("● active   ○ standby   ⊘ quota-exhausted   ✕ burnt");
   return lines.join("\n");
 }
 
