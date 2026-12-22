@@ -135,7 +135,7 @@ function formatQuota(d) {
 
 function showToast(context, opts) {
   try {
-    context.ui.toast.show({ duration: 5000, ...opts });
+    context.ui.toast.show({ duration: 2000, ...opts });
   } catch {}
 }
 
@@ -176,13 +176,15 @@ export default Plugin.define({
               const detail =
                 (res.result && res.result.detail) ||
                 (res.ok ? "Switched to next proxy" : res.detail || "No available proxy");
-              let message = detail;
+              const from = res.result && res.result.from;
+              const to = res.result && res.result.to;
+              let message = res.ok && from && to ? `${from}  →  ${to}` : detail;
               if (res.ok) {
                 try {
                   const probe = await postControl("/probe", {});
                   if (probe.ok && probe.ip) {
-                    const where = probe.loc ? ` (${probe.loc})` : "";
-                    message += ` · egress ${probe.ip}${where}`;
+                    const geo = [probe.loc, probe.colo && `colo ${probe.colo}`].filter(Boolean).join(" · ");
+                    message += `\nEgress  ${probe.ip}${geo ? ` (${geo})` : ""}`;
                   }
                 } catch {}
               }

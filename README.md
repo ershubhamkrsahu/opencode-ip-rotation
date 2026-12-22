@@ -197,9 +197,9 @@ The local proxy and control API bind only to loopback. Kill/restart of the daemo
 A small TUI plugin adds two slash commands:
 
 - `/switch-proxy` — calls the local loopback rotator control API directly and
-  shows a toast such as `Switched proxy #1 (Oracle-BOM) -> #2 (Ampere-BOM)` —
-  it does **not** submit a prompt or call a model. Unnamed entries show their
-  masked address in place of the nickname.
+  shows a short 2-second toast such as `Oracle-BOM  →  Ampere-BOM` with the new
+  egress line beneath it — it does **not** submit a prompt or call a model.
+  Unnamed entries show their masked address in place of the nickname.
 - `/quota` — opens a dialog with the current UTC quota window, each pool entry's
   connections and tokens used today, token breakdown (input / output / reasoning
   / cache), and active or quota-exhausted status.
