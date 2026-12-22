@@ -161,7 +161,8 @@ DEFAULT_CONFIG = {
     "enabled": True,
     "mode": "direct",                 # direct | proxy-pool | tor
     "listen_port": 38471,             # proxy port; control port = listen_port + 1
-    "proxies": [],                    # http(s)://, socks5://, socks5h://, socks4://
+    "proxies": [],                    # http(s)://, socks5://, socks5h://, socks4://, direct://
+    "proxy_names": {},                # optional nickname per proxy URL
     "active_proxy": 0,
     "proactive_rotate_every": 0,      # 0 = off; else rotate after N requests
     "cooldown_seconds": 2,
@@ -363,6 +364,29 @@ def mask_proxy(url):
         return "%s://%s" % (p.scheme, netloc)
     except Exception:
         return "(invalid)"
+
+
+def proxy_names_map(cfg):
+    names = cfg.get("proxy_names")
+    return names if isinstance(names, dict) else {}
+
+
+def clean_proxy_name(name):
+    name = (name or "").strip()
+    if not name:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("proxy name must not contain control characters")
+    if len(name) > 64:
+        raise ValueError("proxy name must be 64 characters or fewer")
+    return name
+
+
+def proxy_label(cfg, url):
+    name = proxy_names_map(cfg).get(url)
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return mask_proxy(url)
 
 
 class Upstream:
@@ -805,7 +829,7 @@ class RuntimeState:
         proxies = self._proxy_list()
         if not proxies:
             return "-"
-        return mask_proxy(proxies[self.active_index % len(proxies)])
+        return proxy_label(self.cfg, proxies[self.active_index % len(proxies)])
 
     def _record_segment_locked(self, label):
         if not label or label == "-":
@@ -821,6 +845,11 @@ class RuntimeState:
 
     def _proxy_list(self):
         return list(self.cfg.get("proxies") or [])
+
+    def _spec_for_proxy_locked(self, url):
+        spec = parse_proxy_url(url)
+        spec.label = proxy_label(self.cfg, url)
+        return spec
 
     def _quota_cooldown(self):
         try:
@@ -876,9 +905,9 @@ class RuntimeState:
             for off in range(n):
                 idx = (self.active_index + off) % n
                 if self._proxy_available_locked(proxies[idx]):
-                    return parse_proxy_url(proxies[idx])
+                    return self._spec_for_proxy_locked(proxies[idx])
             if for_probe:
-                return parse_proxy_url(proxies[self.active_index % n])
+                return self._spec_for_proxy_locked(proxies[self.active_index % n])
             raise UpstreamError("no available proxy (all are marked burnt or quota-exhausted); clear marks or wait for quota cooldown")
         raise UpstreamError("unknown mode: %s" % mode)
 
@@ -899,7 +928,7 @@ class RuntimeState:
                 idx = (self.active_index + off) % n
                 if self._proxy_available_locked(proxies[idx]):
                     order.append(idx)
-            return [(idx, parse_proxy_url(proxies[idx])) for idx in order]
+            return [(idx, self._spec_for_proxy_locked(proxies[idx])) for idx in order]
         return []
 
     def _append_history_locked(self, ok_flag, reason, old_label, new_label, detail, method=None):
@@ -954,7 +983,7 @@ class RuntimeState:
             self._prune_exhausted_locked()
             n = len(proxies)
             old_idx = self.active_index % n
-            old_label = mask_proxy(proxies[old_idx])
+            old_label = proxy_label(self.cfg, proxies[old_idx])
             next_idx = None
             for off in range(1, n + 1):
                 idx = (old_idx + off) % n
@@ -968,10 +997,10 @@ class RuntimeState:
                 )
                 return {"ok": False, "result": entry}
             self.active_index = next_idx
-            new_label = mask_proxy(proxies[next_idx])
+            new_label = proxy_label(self.cfg, proxies[next_idx])
             entry = self._append_history_locked(
                 True, reason, old_label, new_label,
-                "Switched proxy #%d -> #%d" % (old_idx + 1, next_idx + 1), "proxy-pool",
+                "Switched proxy #%d (%s) -> #%d (%s)" % (old_idx + 1, old_label, next_idx + 1, new_label), "proxy-pool",
             )
             self._record_segment_locked(new_label)
             self.last_rotation_at = now
@@ -1016,7 +1045,7 @@ class RuntimeState:
             n = len(proxies)
             old_idx = self.active_index % n
             old_proxy = proxies[old_idx]
-            old_label = mask_proxy(old_proxy)
+            old_label = proxy_label(self.cfg, old_proxy)
             self.quota_exhausted[old_proxy] = time.time()
             next_idx = None
             for off in range(1, n + 1):
@@ -1027,13 +1056,13 @@ class RuntimeState:
             now = time.time()
             self.routed_since_rotate = 0
             if next_idx is None:
-                detail = "Marked proxy #%d quota-exhausted; no other available proxy" % (old_idx + 1)
+                detail = "Marked proxy #%d (%s) quota-exhausted; no other available proxy" % (old_idx + 1, old_label)
                 entry = self._append_history_locked(False, reason, old_label, "-", detail, "proxy-pool")
                 res = {"ok": False, "result": entry, "quota_exhausted": len(self.quota_exhausted), "detail": detail}
             else:
                 self.active_index = next_idx
-                new_label = mask_proxy(proxies[next_idx])
-                detail = "Marked proxy #%d quota-exhausted; switched to #%d" % (old_idx + 1, next_idx + 1)
+                new_label = proxy_label(self.cfg, proxies[next_idx])
+                detail = "Marked proxy #%d (%s) quota-exhausted; switched to #%d (%s)" % (old_idx + 1, old_label, next_idx + 1, new_label)
                 entry = self._append_history_locked(True, reason, old_label, new_label, detail, "proxy-pool")
                 self._record_segment_locked(new_label)
                 self.last_rotation_at = now
@@ -1068,7 +1097,7 @@ class RuntimeState:
                             self.burnt.discard(proxies[idx])
                         self._record_usage_locked(proxies[idx] if idx < len(proxies) else spec.label)
                         if idx < len(proxies):
-                            self._record_segment_locked(mask_proxy(proxies[idx]))
+                            self._record_segment_locked(proxy_label(self.cfg, proxies[idx]))
                     else:
                         self._record_usage_locked(spec.label)
                 return sock, spec.label
@@ -1078,7 +1107,7 @@ class RuntimeState:
                     with self.lock:
                         proxies = self._proxy_list()
                         if idx < len(proxies):
-                            bad_label = mask_proxy(proxies[idx])
+                            bad_label = proxy_label(self.cfg, proxies[idx])
                             self.burnt.add(proxies[idx])
                             if self.active_index == idx:
                                 self._rotate_locked("proxy failed: %s" % exc)
@@ -1213,7 +1242,8 @@ class RuntimeState:
                 exhausted_at = self.quota_exhausted.get(proxy)
                 pool.append({
                     "index": i + 1,
-                    "proxy": mask_proxy(proxy),
+                    "proxy": proxy_label(self.cfg, proxy),
+                    "address": mask_proxy(proxy),
                     "active": i == active_idx,
                     "available": self._proxy_available_locked(proxy),
                     "requests_today": int(self.usage_today.get(proxy, 0)),
@@ -1234,7 +1264,7 @@ class RuntimeState:
                 "active_proxy_index": active_idx,
                 "proxies": masked,
                 "burnt": len(self.burnt),
-                "quota_exhausted": [mask_proxy(p) for p in self.quota_exhausted],
+                "quota_exhausted": [proxy_label(self.cfg, p) for p in self.quota_exhausted],
                 "quota_cooldown_seconds": self._quota_cooldown(),
                 "auto_rotate_on_limit": bool(self.cfg.get("auto_rotate_on_limit", True)),
                 "request_count": self.request_count,
@@ -1268,6 +1298,14 @@ class RuntimeState:
                     "where type='assistant' and time_created >= ? order by time_created",
                     (int(day_start) * 1000,),
                 )
+                aliases = {}
+                for item in data.get("pool") or []:
+                    label = item.get("proxy")
+                    address = item.get("address")
+                    if label:
+                        aliases[label] = label
+                    if address and label:
+                        aliases[address] = label
                 seg_idx = -1
                 for i, seg in enumerate(segments):
                     if float(seg.get("at") or 0) <= day_start:
@@ -1278,7 +1316,8 @@ class RuntimeState:
                     ts = float(tc or 0) / 1000.0
                     while seg_idx + 1 < len(segments) and float(segments[seg_idx + 1].get("at") or 0) <= ts:
                         seg_idx += 1
-                    label = segments[seg_idx]["proxy"] if seg_idx >= 0 else "before tracking"
+                    raw_label = segments[seg_idx]["proxy"] if seg_idx >= 0 else "before tracking"
+                    label = aliases.get(raw_label, raw_label)
                     try:
                         msg = json.loads(raw)
                     except Exception:
@@ -1517,13 +1556,27 @@ def cfg_cmd(args):
     if action == "add-proxies":
         values = rest[1:]
         current = list(cfg.get("proxies") or [])
+        names = proxy_names_map(cfg)
         added = 0
         for raw in values:
-            url = normalize_proxy(raw)
+            name = None
+            value = raw
+            if "=" in raw and "://" not in raw.split("=", 1)[0]:
+                candidate, remainder = raw.split("=", 1)
+                if candidate.strip() and ":" not in candidate and remainder.strip():
+                    name = clean_proxy_name(candidate)
+                    value = remainder
+            url = normalize_proxy(value)
             if url not in current:
                 current.append(url)
                 added += 1
+            if name is not None:
+                if name:
+                    names[url] = name
+                else:
+                    names.pop(url, None)
         cfg["proxies"] = current
+        cfg["proxy_names"] = names
         save_config(path, cfg)
         print(added)
         return 0
@@ -1534,24 +1587,51 @@ def cfg_cmd(args):
         if index < 1 or index > len(current):
             raise ValueError("proxy number out of range")
         removed = current.pop(index - 1)
+        names = proxy_names_map(cfg)
+        names.pop(removed, None)
         cfg["proxies"] = current
+        cfg["proxy_names"] = names
         if current:
             cfg["active_proxy"] = int(cfg.get("active_proxy") or 0) % len(current)
         else:
             cfg["active_proxy"] = 0
         save_config(path, cfg)
-        print(mask_proxy(removed))
+        print(proxy_label(cfg, removed))
+        return 0
+
+    if action == "name-proxy":
+        index = int(rest[1])
+        raw_name = rest[2] if len(rest) > 2 else ""
+        current = list(cfg.get("proxies") or [])
+        if index < 1 or index > len(current):
+            raise ValueError("proxy number out of range")
+        url = current[index - 1]
+        name = clean_proxy_name(raw_name)
+        names = proxy_names_map(cfg)
+        if name:
+            names[url] = name
+        else:
+            names.pop(url, None)
+        cfg["proxy_names"] = names
+        save_config(path, cfg)
+        print(proxy_label(cfg, url))
         return 0
 
     if action == "clear-proxies":
         cfg["proxies"] = []
+        cfg["proxy_names"] = {}
         cfg["active_proxy"] = 0
         save_config(path, cfg)
         return 0
 
     if action == "list-proxies":
         for i, raw in enumerate(cfg.get("proxies") or [], 1):
-            print("%d\t%s" % (i, mask_proxy(raw)))
+            label = proxy_label(cfg, raw)
+            address = mask_proxy(raw)
+            if label != address:
+                print("%d\t%s (%s)" % (i, label, address))
+            else:
+                print("%d\t%s" % (i, label))
         return 0
 
     if action == "render-env":
@@ -2449,12 +2529,20 @@ configure_menu() {
                 ;;
             2)
                 say "Paste proxy URLs one per line. Accepted: http://, https://, socks5://, socks5h://, socks4://,"
-                say "host:port, host:port:user:pass. Finish with an empty line."
-                local lines=() line=""
+                say "host:port, host:port:user:pass, or direct:// for this device. You can also use NAME=URL"
+                say "or enter an optional nickname after each URL. Finish with an empty line."
+                local lines=() line="" entry="" pname=""
                 while true; do
-                    read -r -p "> " line || break
+                    read -r -p "URL> " line || break
                     [ -z "$line" ] && break
-                    lines+=("$line")
+                    entry="$line"
+                    if [[ "$line" == *=* && "${line%%=*}" != *"://"* && "${line%%=*}" != *:* ]]; then
+                        lines+=("$line")
+                    else
+                        read -r -p "Name for this proxy (optional): " pname || true
+                        if [ -n "$pname" ]; then entry="${pname}=${line}"; fi
+                        lines+=("$entry")
+                    fi
                 done
                 if [ "${#lines[@]}" -eq 0 ]; then
                     warn "No proxies entered."
@@ -2479,13 +2567,27 @@ configure_menu() {
                         say "  $idx) $masked"
                     done <<< "$list"
                     say "  a) Add proxies"
+                    say "  r) Rename a proxy"
                     say "  c) Clear all proxies"
                     say "  0) Back"
                     local pick=""
-                    prompt_value pick "Remove proxy number, or a/c/0" "0"
+                    prompt_value pick "Remove proxy number, or a/r/c/0" "0"
                     case "$pick" in
                         0|"") ;;
                         a|A) continue ;;
+                        r|R)
+                            local rename_idx="" new_name=""
+                            prompt_value rename_idx "Proxy number to rename" ""
+                            if [ -n "$rename_idx" ]; then
+                                prompt_value new_name "New nickname (empty to clear)" ""
+                                if python3 "$ROTATOR_PY" config name-proxy "$CONFIG_FILE" "$rename_idx" "$new_name" >/dev/null; then
+                                    apply_config_change
+                                    ok "Proxy $rename_idx nickname saved."
+                                else
+                                    warn "Invalid proxy number or nickname."
+                                fi
+                            fi
+                            ;;
                         c|C)
                             if confirm_yes "Clear all proxies?" n; then
                                 python3 "$ROTATOR_PY" config clear-proxies "$CONFIG_FILE"
@@ -2623,7 +2725,7 @@ Usage:
   $0 probe | test                 Probe current egress IP
   $0 quota                        Show per-entry usage today and quota status
   $0 mode <direct|proxy-pool|tor> Switch egress mode
-  $0 proxies list|add|remove|clear [args...]
+  $0 proxies list|add|remove|name|clear [args...]
   $0 set <key> <value>            Set a config value (e.g. proactive_rotate_every 10)
   $0 clear-burnt                  Clear burnt / quota-exhausted proxy marks
   $0 clear-history                Clear rotation history
@@ -2731,9 +2833,9 @@ main() {
                     python3 "$ROTATOR_PY" config list-proxies "$CONFIG_FILE"
                     ;;
                 add)
-                    [ $# -gt 0 ] || die "usage: $0 proxies add <url...>"
+                    [ $# -gt 0 ] || die "usage: $0 proxies add [NAME=URL | URL]..."
                     local added
-                    added=$(python3 "$ROTATOR_PY" config add-proxies "$CONFIG_FILE" "$@") || die "Invalid proxy URL"
+                    added=$(python3 "$ROTATOR_PY" config add-proxies "$CONFIG_FILE" "$@") || die "Invalid proxy URL or name"
                     ok "Added $added proxy(ies)."
                     if [ "$(cfg_get mode)" = "direct" ]; then
                         cfg_set mode proxy-pool
@@ -2747,12 +2849,19 @@ main() {
                     apply_config_change
                     ok "Removed proxy $1"
                     ;;
+                name)
+                    [ $# -ge 1 ] && [ $# -le 2 ] || die "usage: $0 proxies name <number> [nickname]"
+                    local renamed
+                    renamed=$(python3 "$ROTATOR_PY" config name-proxy "$CONFIG_FILE" "$1" "${2:-}") || die "Invalid proxy number or nickname"
+                    apply_config_change
+                    ok "Proxy $1 is now shown as: $renamed"
+                    ;;
                 clear)
                     python3 "$ROTATOR_PY" config clear-proxies "$CONFIG_FILE"
                     apply_config_change
                     ok "Proxy pool cleared."
                     ;;
-                *) die "usage: $0 proxies list|add|remove|clear" ;;
+                *) die "usage: $0 proxies list|add|remove|name|clear" ;;
             esac
             ;;
         set)

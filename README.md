@@ -111,7 +111,7 @@ Common non-interactive commands:
 ./opencode-ip-rotation.sh quota                 # per-proxy usage today + quota status
 ./opencode-ip-rotation.sh rotate                # rotate now
 ./opencode-ip-rotation.sh mode direct|proxy-pool|tor
-./opencode-ip-rotation.sh proxies list|add|remove|clear [args...]
+./opencode-ip-rotation.sh proxies list|add|remove|name|clear [args...]
 ./opencode-ip-rotation.sh set <key> <value>     # e.g. proactive_rotate_every 10
 ./opencode-ip-rotation.sh clear-burnt
 ./opencode-ip-rotation.sh clear-history
@@ -121,6 +121,25 @@ Common non-interactive commands:
 ```
 
 Proxy input accepts full URLs (`http://user:pass@host:8080`, `socks5://host:1080`, `socks5h://...`, `socks4://...`), `host:port` / `host:port:user:pass`, or the special `direct://` entry for this device's own internet connection. A pool can mix proxies and `direct://`, and the device entry participates in rotation, quota failover, burning and recovery just like a proxy. Credentials are masked in lists, logs, and status output, and config files are created with mode `600`.
+
+Each pool entry can also have an optional nickname, set at input time with
+`NAME=URL` (or interactively, where the menu asks for a name after each URL):
+
+```bash
+opencode-ip-rotation proxies add \
+  'Oracle-BOM=http://USER:PASS@SERVER_A:PORT' \
+  'Ampere-BOM=http://USER:PASS@SERVER_B:PORT' \
+  'Home=direct://'
+
+# Rename an existing entry; empty name clears it back to the masked address
+opencode-ip-rotation proxies name 1 Oracle-BOM
+opencode-ip-rotation proxies name 3
+```
+
+Nicknames are stored in the mode-`600` local config (never in tracked repo
+files) and appear in proxy lists, status, quota reports, rotation history,
+`/quota`, and `/switch-proxy` toasts. Entries without a nickname display their
+masked address instead.
 
 Example pool with your own device included:
 
@@ -178,8 +197,9 @@ The local proxy and control API bind only to loopback. Kill/restart of the daemo
 A small TUI plugin adds two slash commands:
 
 - `/switch-proxy` — calls the local loopback rotator control API directly and
-  shows a toast such as `Switched proxy #1 -> #2` — it does **not** submit a
-  prompt or call a model.
+  shows a toast such as `Switched proxy #1 (Oracle-BOM) -> #2 (Ampere-BOM)` —
+  it does **not** submit a prompt or call a model. Unnamed entries show their
+  masked address in place of the nickname.
 - `/quota` — opens a dialog with the current UTC quota window, each pool entry's
   connections and tokens used today, token breakdown (input / output / reasoning
   / cache), and active or quota-exhausted status.
@@ -360,6 +380,7 @@ All destructive tests used temporary `HOME`/XDG directories; the real user setup
 - **TUI quota command**: `/quota` verified inside a standalone OpenCode TUI; it opened the usage dialog showing the quota window and per-entry tokens. CLI `quota` matched the `/quota` control endpoint, with a real model request's tokens attributed to the active proxy.
 - **Device entry in pool**: `direct://` verified in a mixed 3-entry pool; probes cycled through both server proxies and the device's own ISP IP, then back to the first proxy. Quota-exhaustion handling treats `direct://` like any other pool entry.
 - **Usage view**: `quota` verified against the live rotator; a routed request incremented the active entry's daily count, and rotation moved the `active` marker to the next entry.
+- **Proxy nicknames**: setting names via `proxies name` (and `NAME=URL` input parsing in a temp config) updated pool lists, status, probe output, quota entries, rotation history, and TUI `/quota` + `/switch-proxy` toasts; clearing a name restored the masked address fallback.
 
 ## Notes and limits
 
