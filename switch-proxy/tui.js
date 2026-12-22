@@ -131,7 +131,7 @@ function formatQuota(d) {
     if (tok.total) {
       const cache = (Number(tok.cache_read) || 0) + (Number(tok.cache_write) || 0);
       lines.push(
-        `  ${" ".repeat(col)}  in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · reason ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`,
+        `  ↳ in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · rsn ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`,
       );
     }
   }
