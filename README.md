@@ -60,6 +60,29 @@ curl -fsS -X POST http://127.0.0.1:38472/quota-exhausted \
   -H 'Content-Type: application/json' -d '{"reason":"manual"}'
 ```
 
+### Checking usage per proxy
+
+```bash
+opencode-ip-rotation quota
+```
+
+This shows the current UTC day window, each pool entry (`server 1`, `server 2`,
+`direct`), how many requests the rotator actually routed through it today, and
+whether it is active, standby, burnt, or quota-exhausted.
+
+There is **no official "tokens remaining" counter** for OpenCode's free models.
+The free tier is a daily request cap enforced per network/IP, reset at 00:00
+UTC; the client only learns the limit was hit when the server returns
+`FreeUsageLimitError` (HTTP 429). The cap itself and remaining count are not
+exposed by OpenCode's CLI, API, or response headers, and requests are counted
+against the upstream network (your proxy server's IP), not this machine. Paid
+Go/Zen usage does have an exact meter, but only for a signed-in account/API key.
+
+Because the limit is per server IP, each proxy in the pool has its own daily
+allowance; the `quota` request counts help you see how much each entry has been
+used before hitting its cap. When a limit is hit, auto-rotate benches that entry
+for `quota_cooldown_seconds` and moves to the next one.
+
 ## Quick start
 
 ```bash
@@ -76,6 +99,7 @@ Common non-interactive commands:
 ./opencode-ip-rotation.sh status                # config + live daemon state
 ./opencode-ip-rotation.sh start | stop | restart
 ./opencode-ip-rotation.sh probe | test          # test current egress IP
+./opencode-ip-rotation.sh quota                 # per-proxy usage today + quota status
 ./opencode-ip-rotation.sh rotate                # rotate now
 ./opencode-ip-rotation.sh mode direct|proxy-pool|tor
 ./opencode-ip-rotation.sh proxies list|add|remove|clear [args...]
@@ -320,6 +344,7 @@ All destructive tests used temporary `HOME`/XDG directories; the real user setup
 - **UX**: interactive main menu, configure flow, maintenance submenu, and `--yes` install/uninstall flows tested.
 - **TUI slash command**: `/switch-proxy` verified inside a standalone OpenCode TUI; it rotated the active proxy, updated rotation history with reason `slash /switch-proxy`, and displayed the success toast without sending a model prompt.
 - **Device entry in pool**: `direct://` verified in a mixed 3-entry pool; probes cycled through both server proxies and the device's own ISP IP, then back to the first proxy. Quota-exhaustion handling treats `direct://` like any other pool entry.
+- **Usage view**: `quota` verified against the live rotator; a routed request incremented the active entry's daily count, and rotation moved the `active` marker to the next entry.
 
 ## Notes and limits
 

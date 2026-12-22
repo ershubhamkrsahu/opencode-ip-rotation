@@ -758,6 +758,8 @@ class RuntimeState:
         self.history = deque(maxlen=100)
         self.request_count = 0
         self.routed_since_rotate = 0
+        self.usage_day = time.strftime("%Y-%m-%d", time.gmtime())
+        self.usage_today = {}
         self.last_rotation_at = 0.0
         self.rotation_times = deque()
         self.active_sockets = set()
@@ -789,6 +791,16 @@ class RuntimeState:
 
     def _proxy_available_locked(self, proxy):
         return proxy not in self.burnt and proxy not in self.quota_exhausted
+
+    def _roll_usage_day_locked(self):
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        if today != self.usage_day:
+            self.usage_day = today
+            self.usage_today = {}
+
+    def _record_usage_locked(self, key):
+        self._roll_usage_day_locked()
+        self.usage_today[key] = self.usage_today.get(key, 0) + 1
 
     def _tor_spec(self):
         ident = self.tor_identity
@@ -1003,6 +1015,9 @@ class RuntimeState:
                         proxies = self._proxy_list()
                         if proxies and proxies[idx] in self.burnt:
                             self.burnt.discard(proxies[idx])
+                        self._record_usage_locked(proxies[idx] if idx < len(proxies) else spec.label)
+                    else:
+                        self._record_usage_locked(spec.label)
                 return sock, spec.label
             except Exception as exc:
                 last_err = exc
@@ -1126,6 +1141,7 @@ class RuntimeState:
     def status(self):
         with self.lock:
             self._prune_exhausted_locked()
+            self._roll_usage_day_locked()
             proxies = self._proxy_list()
             try:
                 active = self._current_spec_locked(for_probe=True).label
@@ -1137,7 +1153,24 @@ class RuntimeState:
             except Exception:
                 active_idx = 0
                 masked = []
+            now = time.time()
+            next_utc_midnight = (int(now) // 86400 + 1) * 86400
+            pool = []
+            for i, proxy in enumerate(proxies):
+                exhausted_at = self.quota_exhausted.get(proxy)
+                pool.append({
+                    "index": i + 1,
+                    "proxy": mask_proxy(proxy),
+                    "active": i == active_idx,
+                    "available": self._proxy_available_locked(proxy),
+                    "requests_today": int(self.usage_today.get(proxy, 0)),
+                    "quota_exhausted": exhausted_at is not None,
+                    "exhausted_at": exhausted_at,
+                })
             return {
+                "utc_day": self.usage_day,
+                "quota_resets_at": next_utc_midnight,
+                "pool": pool,
                 "running": True,
                 "pid": os.getpid(),
                 "mode": self._mode(),
@@ -2049,6 +2082,44 @@ else:
 PY
 }
 
+do_quota() {
+    ensure_running_for_control
+    local response
+    response=$(control_get /status 15 || true)
+    if [ -z "$response" ]; then
+        err "Could not reach rotator at $(control_url). Check $LOG_FILE"
+        return 1
+    fi
+    python3 - "$response" <<'PY'
+import json, sys, time
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    print(sys.argv[1]); raise SystemExit(1)
+if d.get("mode") != "proxy-pool":
+    print("Mode is %s; quota tracking applies to proxy-pool mode." % d.get("mode"))
+    raise SystemExit(0)
+now = time.time()
+reset_at = d.get("quota_resets_at") or 0
+left = max(0, int(reset_at - now))
+print("Free-model quota window: %s UTC (resets in %dh %02dm)" % (
+    d.get("utc_day", "?"), left // 3600, (left % 3600) // 60))
+print("Remaining free requests are not exposed by OpenCode; it only reports")
+print("when a network's daily limit is hit. Requests below are local counts")
+print("routed through each pool entry today (UTC).")
+print("")
+print("  #  Entry                              Today  Status")
+for item in d.get("pool") or []:
+    status = "active" if item.get("active") else "standby"
+    if item.get("quota_exhausted"):
+        status = "quota-exhausted (cooldown until reset/24h)"
+    elif not item.get("available"):
+        status = "burnt"
+    print("  %-2s %-34s %-6s %s" % (
+        item.get("index"), item.get("proxy"), item.get("requests_today", 0), status))
+PY
+}
+
 do_clear_burnt() {
     ensure_running_for_control
     local response
@@ -2402,6 +2473,7 @@ Usage:
   $0 start | stop | restart       Control the local rotating proxy daemon
   $0 rotate                       Rotate upstream proxy / Tor circuit now
   $0 probe | test                 Probe current egress IP
+  $0 quota                        Show per-entry usage today and quota status
   $0 mode <direct|proxy-pool|tor> Switch egress mode
   $0 proxies list|add|remove|clear [args...]
   $0 set <key> <value>            Set a config value (e.g. proactive_rotate_every 10)
@@ -2480,6 +2552,9 @@ main() {
             ;;
         probe|test)
             do_probe
+            ;;
+        quota|usage)
+            do_quota
             ;;
         clear-burnt)
             do_clear_burnt
