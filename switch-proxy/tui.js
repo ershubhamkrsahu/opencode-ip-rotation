@@ -106,30 +106,41 @@ function formatQuota(d) {
     return `Mode is ${d.mode}; quota tracking applies to proxy-pool mode.`;
   }
   const left = Math.max(0, Math.floor((Number(d.quota_resets_at) || 0) - Date.now() / 1000));
+  const reset = `${Math.floor(left / 3600)}h ${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}m`;
+  const pool = d.pool || [];
+  const col = Math.max(12, ...pool.map((item) => String(item.proxy || "?").length));
   const lines = [];
-  lines.push(`Free quota window ${d.utc_day || "?"} UTC · resets in ${Math.floor(left / 3600)}h ${String(Math.floor((left % 3600) / 60)).padStart(2, "0")}m`);
+  lines.push(`Free quota · ${d.utc_day || "?"} UTC · resets in ${reset}`);
+  lines.push("─".repeat(Math.min(56, col + 34)));
   if (!d.db_ok && d.db_error) lines.push(`Token DB unavailable: ${d.db_error}`);
-  lines.push("");
-  for (const item of d.pool || []) {
+  for (const item of pool) {
     let status = item.active ? "active" : "standby";
-    if (item.quota_exhausted) status = "quota-exhausted";
-    else if (!item.available) status = "burnt";
+    let marker = item.active ? "●" : "○";
+    if (item.quota_exhausted) {
+      status = "quota";
+      marker = "⊘";
+    } else if (!item.available) {
+      status = "burnt";
+      marker = "✕";
+    }
     const tok = item.tokens_today || {};
-    lines.push(`#${item.index} ${item.proxy}`);
-    lines.push(`   ${status} · ${item.requests_today || 0} reqs · ${formatCount(tok.total || 0)} tokens today`);
+    const name = String(item.proxy || "?");
+    lines.push(
+      `${marker} ${name.padEnd(col)}  ${status.padEnd(8)} ${formatCount(tok.total || 0).padStart(7)} tok · ${item.requests_today || 0} reqs`,
+    );
     if (tok.total) {
       const cache = (Number(tok.cache_read) || 0) + (Number(tok.cache_write) || 0);
-      lines.push(`   in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · reasoning ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`);
+      lines.push(
+        `  ${" ".repeat(col)}  in ${formatCount(tok.input)} · out ${formatCount(tok.output)} · reason ${formatCount(tok.reasoning)} · cache ${formatCount(cache)}`,
+      );
     }
   }
+  lines.push("─".repeat(Math.min(56, col + 34)));
+  lines.push(`Total today  ${formatCount(d.tokens_today_total || 0)} tokens`);
   const untracked = d.tokens_today_untracked || {};
   if (untracked.total) {
-    lines.push("");
-    lines.push(`Earlier today before tracking: ${formatCount(untracked.total)} tokens`);
+    lines.push(`Before tracking  ${formatCount(untracked.total)} tokens`);
   }
-  lines.push("");
-  lines.push(`Total assistant tokens today: ${formatCount(d.tokens_today_total || 0)}`);
-  lines.push("OpenCode does not expose remaining free requests; the cap is per network/IP and resets at 00:00 UTC.");
   return lines.join("\n");
 }
 
