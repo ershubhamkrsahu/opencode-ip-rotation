@@ -997,6 +997,11 @@ class RuntimeState:
                 )
                 return {"ok": False, "result": entry}
             self.active_index = next_idx
+            self.cfg["active_proxy"] = next_idx
+            try:
+                save_config(self.config_path, self.cfg)
+            except Exception:
+                pass
             new_label = proxy_label(self.cfg, proxies[next_idx])
             entry = self._append_history_locked(
                 True, reason, old_label, new_label,
@@ -1061,6 +1066,11 @@ class RuntimeState:
                 res = {"ok": False, "result": entry, "quota_exhausted": len(self.quota_exhausted), "detail": detail}
             else:
                 self.active_index = next_idx
+                self.cfg["active_proxy"] = next_idx
+                try:
+                    save_config(self.config_path, self.cfg)
+                except Exception:
+                    pass
                 new_label = proxy_label(self.cfg, proxies[next_idx])
                 detail = "Marked proxy #%d (%s) quota-exhausted; switched to #%d (%s)" % (old_idx + 1, old_label, next_idx + 1, new_label)
                 entry = self._append_history_locked(True, reason, old_label, new_label, detail, "proxy-pool")
