@@ -94,6 +94,55 @@ function getControl(route) {
   });
 }
 
+function walkTree(node, visit, depth = 0) {
+  if (!node || node.isDestroyed || depth > 200) return;
+  visit(node);
+  let kids = [];
+  try {
+    kids = typeof node.getChildren === "function" ? node.getChildren() : [];
+  } catch {}
+  for (const kid of kids) walkTree(kid, visit, depth + 1);
+}
+
+// OpenCode renders dialogs a quarter of the way down the screen. Pin the quota
+// dialog to the top edge by overriding its overlay top padding while it is open.
+function pinDialogToTop(renderer) {
+  const root = renderer?.root;
+  if (!root) return () => {};
+  const topPadding = (node) => {
+    try {
+      const r = typeof node.getPadding === "function" ? node.getPadding(1) : undefined;
+      const v = r && typeof r === "object" ? r.value : r;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const pin = () => {
+    try {
+      const titles = [];
+      walkTree(root, (node) => {
+        if (typeof node.plainText === "string" && node.plainText.trim() === "Proxy quota & usage") titles.push(node);
+      });
+      if (!titles.length) return;
+      for (const title of titles) {
+        let node = title.parent;
+        for (let i = 0; i < 8 && node && !node.isDestroyed; i++, node = node.parent) {
+          if (topPadding(node) > 1) {
+            node.paddingTop = 1;
+            break;
+          }
+        }
+      }
+      renderer.requestRender?.();
+    } catch {}
+  };
+  pin();
+  const timer = setInterval(pin, 40);
+  return () => clearInterval(timer);
+}
+
 function formatCount(value) {
   const v = Number(value) || 0;
   if (v >= 1000000) return `${(v / 1000000).toFixed(2)}m`;
@@ -242,6 +291,38 @@ export default Plugin.define({
           },
         },
         {
+          id: "opencode-ip-rotation.proxy-mode",
+          title: "Toggle proxy mode: direct / proxy-pool",
+          group: "OpenCode IP Rotation",
+          palette: true,
+          suggested: false,
+          slash: { name: "proxy-mode", arguments: false },
+          enabled: () => true,
+          run: async () => {
+            try {
+              const fs = await import("node:fs");
+              const os = await import("node:os");
+              const path = await import("node:path");
+              const cfgPath = path.join(os.homedir(), ".config", "opencode-ip-rotation", "config.json");
+              const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+              const next = cfg.mode === "proxy-pool" ? "direct" : "proxy-pool";
+              cfg.mode = next;
+              fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+              showToast(context, {
+                title: `Mode set to ${next}`,
+                message: "Restart OpenCode to apply.",
+                variant: "success",
+              });
+            } catch (err) {
+              showToast(context, {
+                title: "Mode toggle failed",
+                message: err.message,
+                variant: "error",
+              });
+            }
+          },
+        },
+        {
           id: "opencode-ip-rotation.quota",
           title: "Proxy quota & token usage (OpenCode IP Rotation)",
           group: "OpenCode IP Rotation",
@@ -252,10 +333,17 @@ export default Plugin.define({
           run: async () => {
             try {
               const data = await getControl("/quota");
-              await context.ui.dialog.alert({
+              const pending = context.ui.dialog.alert({
                 title: "Proxy quota & usage",
                 message: formatQuota(data),
               });
+              context.ui.dialog.set({ size: "large", centered: false });
+              const stopPinning = pinDialogToTop(context.renderer);
+              try {
+                await pending;
+              } finally {
+                stopPinning();
+              }
             } catch (err) {
               try {
                 await context.ui.dialog.alert({
