@@ -19,6 +19,10 @@ Built for terminal OpenCode CLI — zero Electron, zero npm dependencies, and ze
 ## Preview
 
 <p align="center">
+  <img src="assets/hero-banner.jpg" alt="Endless Daily AI Coding — App-Scoped Proxy Rotation for OpenCode CLI" width="100%" />
+</p>
+
+<p align="center">
   <img src="assets/tui-switch-preview.png" alt="OpenCode TUI /switch-proxy dialog and toast" width="100%" />
 </p>
 
