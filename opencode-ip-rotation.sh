@@ -1806,6 +1806,50 @@ if [ "\${OIPR_ENABLED:-1}" != "1" ] || [ "\${OIPR_MODE:-direct}" = "direct" ]; t
     exec "\$REAL" "\$@"
 fi
 
+SESSIONS_DIR="\${OIPR_STATE_DIR}/sessions"
+SESSIONS_LOCK="\${OIPR_STATE_DIR}/sessions.lock"
+mkdir -p "\$SESSIONS_DIR" 2>/dev/null || true
+
+cleanup_session() {
+    (
+        flock -x 9 2>/dev/null || true
+        rm -f "\$SESSIONS_DIR/\$\$" 2>/dev/null || true
+        alive=0
+        for f in "\$SESSIONS_DIR"/*; do
+            [ -e "\$f" ] || continue
+            spid=\${f##*/}
+            case "\$spid" in
+                ''|*[!0-9]*) rm -f "\$f" 2>/dev/null || true ;;
+                *)
+                    if kill -0 "\$spid" 2>/dev/null; then
+                        alive=\$((alive + 1))
+                    else
+                        rm -f "\$f" 2>/dev/null || true
+                    fi
+                    ;;
+            esac
+        done
+        if [ "\$alive" -eq 0 ] && [ -r "\${OIPR_PID_FILE:-}" ]; then
+            rpid=\$(cat "\$OIPR_PID_FILE" 2>/dev/null || true)
+            case "\$rpid" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if kill -0 "\$rpid" 2>/dev/null; then
+                        kill "\$rpid" 2>/dev/null || true
+                    fi
+                    ;;
+            esac
+            rm -f "\$OIPR_PID_FILE" 2>/dev/null || true
+        fi
+    ) 9>"\$SESSIONS_LOCK"
+}
+
+(
+    flock -x 9 2>/dev/null || true
+    printf '%s\n' "\$\$" > "\$SESSIONS_DIR/\$\$"
+) 9>"\$SESSIONS_LOCK"
+trap cleanup_session EXIT INT TERM
+
 # Start the rotating proxy lazily if it is not running.
 RUNNING=0
 if [ -r "\${OIPR_PID_FILE:-}" ]; then
@@ -1898,7 +1942,8 @@ if [ "\$AUTO_RETRY" = "1" ]; then
     exit 1
 fi
 
-exec "\$REAL" "\${RUN_ARGS[@]}" "\$@"
+"\$REAL" "\${RUN_ARGS[@]}" "\$@"
+exit \$?
 WRAPPER
     chmod 755 "$BIN_WRAPPER"
 }
