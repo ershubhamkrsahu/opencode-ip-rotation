@@ -1,10 +1,36 @@
-# OpenCode IP Rotation
+<div align="center">
 
-Lightweight, terminal-only egress / IP rotation for OpenCode on Linux.
+# 🌐 OpenCode IP Rotation
+
+**Lightweight, terminal-only egress / IP rotation, quota failover & per-proxy usage tracker for OpenCode CLI**
+
+[![Version](https://img.shields.io/badge/version-v1.0.0-38bdf8?style=for-the-badge)](https://github.com/ershubhamkrsahu/opencode-ip-rotation/releases/tag/v1.0.0)
+[![Platform](https://img.shields.io/badge/platform-Linux-818cf8?style=for-the-badge&logo=linux&logoColor=white)](#requirements)
+[![Python](https://img.shields.io/badge/python-stdlib%20only-22d3ee?style=for-the-badge&logo=python&logoColor=white)](#requirements)
+[![Protocols](https://img.shields.io/badge/proxies-HTTP%20%7C%20SOCKS5%20%7C%20Tor-a855f7?style=for-the-badge)](#proxy-pool-and-nicknames)
+[![License: MIT](https://img.shields.io/badge/license-MIT-4ade80?style=for-the-badge)](LICENSE)
+
+Built for terminal OpenCode CLI — zero Electron, zero npm dependencies, and zero desktop-wide proxy leaks.
+
+</div>
+
+---
+
+## Preview
+
+<p align="center">
+  <img src="assets/tui-switch-preview.png" alt="OpenCode TUI /switch-proxy dialog and toast" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/quota-preview.png" alt="opencode-ip-rotation quota table and probe" width="100%" />
+</p>
+
+---
 
 Built after reviewing [`e2sy/arcode-opensource`](https://github.com/e2sy/arcode-opensource). Arcode is an Electron desktop wrapper around OpenCode whose useful non-UI feature is an egress manager ("Usage Shield") that rotates the network path used by the OpenCode engine. This project reimplements that idea directly for the installed terminal OpenCode CLI, with no Electron, Node.js runtime, npm dependency, desktop entry, or system-wide changes.
 
-Everything is managed by [`opencode-ip-rotation.sh`](./opencode-ip-rotation.sh), with a small optional TUI plugin for `/switch-proxy` and `/quota`.
+Everything is managed by [`opencode-ip-rotation.sh`](./opencode-ip-rotation.sh), with a lightweight optional TUI plugin for `/switch-proxy`, `/quota`, and `/proxy-mode`.
 
 ## Features
 
@@ -205,11 +231,11 @@ There is **no official "tokens remaining" counter** for OpenCode's free models. 
 
 Because the limit is per server IP, each proxy in the pool has its own daily allowance; the `Tokens` and `Reqs` columns show how much each entry has been used before hitting its cap. When a limit is hit, auto-rotate benches that entry for `quota_cooldown_seconds` and moves to the next one. `/stats` inside OpenCode is separate: it shows cumulative local usage statistics from OpenCode's database, not the active proxy or remaining quota, so it does not reset when switching proxies.
 
-## TUI commands: `/switch-proxy` and `/quota`
+## TUI commands: `/switch-proxy`, `/quota`, and `/proxy-mode`
 
-A small TUI plugin adds two slash commands:
+A small TUI plugin adds three slash commands:
 
-- `/switch-proxy` — calls the local loopback rotator control API, rotates to the next available pool entry (including `direct://` when present), probes the new egress IP, and shows a compact **2-second** toast:
+- `/switch-proxy` — opens an interactive proxy selection dialog in `proxy-pool` mode (showing active/standby/quota/burnt status and request counts) or rotates directly in other modes, probes the new egress IP, persists your manual pick, and shows a compact **2-second** toast:
 
   ```text
   Proxy switched
@@ -219,6 +245,7 @@ A small TUI plugin adds two slash commands:
 
   It does **not** submit a prompt or call a model. Unnamed entries show their masked address.
 - `/quota` — opens a dialog with the same bordered table, token breakdown, totals, and bottom legend as the CLI `quota` command.
+- `/proxy-mode` — toggles between `direct` and `proxy-pool` mode in `config.json` and `env` with a confirmation toast.
 
 Install or update the plugin locally (user-local, no `sudo`):
 
