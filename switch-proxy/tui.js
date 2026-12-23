@@ -304,10 +304,15 @@ export default Plugin.define({
               const os = await import("node:os");
               const path = await import("node:path");
               const cfgPath = path.join(os.homedir(), ".config", "opencode-ip-rotation", "config.json");
+              const envPath = path.join(os.homedir(), ".config", "opencode-ip-rotation", "env");
               const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
               const next = cfg.mode === "proxy-pool" ? "direct" : "proxy-pool";
               cfg.mode = next;
               fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+              if (fs.existsSync(envPath)) {
+                const envText = fs.readFileSync(envPath, "utf8").replace(/^export OIPR_MODE=.*$/m, `export OIPR_MODE=${next}`);
+                fs.writeFileSync(envPath, envText);
+              }
               showToast(context, {
                 title: `Mode set to ${next}`,
                 message: "Restart OpenCode to apply.",
