@@ -1038,6 +1038,47 @@ class RuntimeState:
             self.close_all_tunnels()
         return res
 
+    def select_proxy(self, index_1based, reason="manual"):
+        close_needed = False
+        with self.lock:
+            if self._mode() != "proxy-pool":
+                return {"ok": False, "detail": "Proxy selection applies to proxy-pool mode"}
+            proxies = self._proxy_list()
+            if not proxies:
+                return {"ok": False, "detail": "No proxies configured"}
+            try:
+                idx = int(index_1based) - 1
+            except Exception:
+                return {"ok": False, "detail": "Invalid proxy index"}
+            if idx < 0 or idx >= len(proxies):
+                return {"ok": False, "detail": "Proxy index out of range"}
+            old_idx = self.active_index % len(proxies)
+            old_label = proxy_label(self.cfg, proxies[old_idx])
+            new_proxy = proxies[idx]
+            new_label = proxy_label(self.cfg, new_proxy)
+            self.burnt.discard(new_proxy)
+            self.quota_exhausted.pop(new_proxy, None)
+            self.active_index = idx
+            self.cfg["active_proxy"] = idx
+            try:
+                save_config(self.config_path, self.cfg)
+            except Exception:
+                pass
+            now = time.time()
+            self.routed_since_rotate = 0
+            self.last_rotation_at = now
+            entry = self._append_history_locked(
+                True, reason, old_label, new_label,
+                "Selected proxy #%d (%s) -> #%d (%s)" % (old_idx + 1, old_label, idx + 1, new_label), "proxy-pool",
+            )
+            self._record_segment_locked(new_label)
+            res = {"ok": True, "result": entry}
+            if idx != old_idx:
+                close_needed = True
+        if close_needed:
+            self.close_all_tunnels()
+        return res
+
     def mark_exhausted(self, reason="token/usage limit reached"):
         close_needed = False
         with self.lock:
@@ -1411,6 +1452,9 @@ class ControlHandler(BaseHTTPRequestHandler):
             body = {}
         if path == "/rotate":
             res = state.rotate(body.get("reason") or "manual", automatic=False)
+            self._send(200, res)
+        elif path == "/select":
+            res = state.select_proxy(body.get("index"), body.get("reason") or "manual")
             self._send(200, res)
         elif path in ("/quota-exhausted", "/mark-exhausted"):
             res = state.mark_exhausted(body.get("reason") or "token/usage limit reached")

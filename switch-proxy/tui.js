@@ -251,7 +251,33 @@ export default Plugin.define({
           enabled: () => true,
           run: async () => {
             try {
-              const res = await postControl("/rotate", { reason: "slash /switch-proxy" });
+              const status = await getControl("/status");
+              let res;
+              if (status.mode === "proxy-pool" && Array.isArray(status.pool) && status.pool.length > 0) {
+                const selected = await context.ui.dialog.select({
+                  title: "Select proxy",
+                  placeholder: "Choose upstream proxy",
+                  current: status.active_proxy_index != null ? status.active_proxy_index + 1 : undefined,
+                  options: status.pool.map((item) => {
+                    const tag = item.active
+                      ? "active"
+                      : item.quota_exhausted
+                        ? "quota exhausted"
+                        : !item.available
+                          ? "burnt"
+                          : "standby";
+                    return {
+                      title: `${item.active ? "●" : "○"} ${item.proxy}`,
+                      description: `${tag} · ${item.requests_today || 0} reqs`,
+                      value: item.index,
+                    };
+                  }),
+                });
+                if (!selected) return;
+                res = await postControl("/select", { index: selected, reason: "slash /switch-proxy" });
+              } else {
+                res = await postControl("/rotate", { reason: "slash /switch-proxy" });
+              }
               const detail =
                 (res.result && res.result.detail) ||
                 (res.ok ? "Switched to next proxy" : res.detail || "No available proxy");
