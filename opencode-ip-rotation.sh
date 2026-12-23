@@ -997,11 +997,12 @@ class RuntimeState:
                 )
                 return {"ok": False, "result": entry}
             self.active_index = next_idx
-            self.cfg["active_proxy"] = next_idx
-            try:
-                save_config(self.config_path, self.cfg)
-            except Exception:
-                pass
+            if not automatic:
+                self.cfg["active_proxy"] = next_idx
+                try:
+                    save_config(self.config_path, self.cfg)
+                except Exception:
+                    pass
             new_label = proxy_label(self.cfg, proxies[next_idx])
             entry = self._append_history_locked(
                 True, reason, old_label, new_label,
