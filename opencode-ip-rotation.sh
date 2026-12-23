@@ -26,7 +26,7 @@ set -euo pipefail
 
 APP_NAME="OpenCode IP Rotation"
 VERSION="1.0.0"
-SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
+SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
 SCRIPT_DIR=$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
 
 HOME_DIR=${HOME}
@@ -80,6 +80,8 @@ daemon_pid() {
     kill -0 "$pid" 2>/dev/null || return 1
     if [ -r "/proc/$pid/cmdline" ]; then
         tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'rotator.py daemon' || return 1
+    elif command -v ps >/dev/null 2>&1; then
+        ps -p "$pid" -o command= 2>/dev/null | grep -q 'rotator.py daemon' || return 1
     fi
     printf '%s' "$pid"
 }
@@ -1336,6 +1338,12 @@ class RuntimeState:
         day_start = (int(now) // 86400) * 86400
         data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
         db_path = os.path.join(data_home, "opencode", "opencode.db")
+        if not os.path.isfile(db_path) and os.name == "nt":
+            local_app = os.environ.get("LOCALAPPDATA") or ""
+            if local_app:
+                alt_db = os.path.join(local_app, "opencode", "opencode.db")
+                if os.path.isfile(alt_db):
+                    db_path = alt_db
         zero = lambda: {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0, "total": 0}
         usage = {}
         grand_total = 0
@@ -1737,14 +1745,23 @@ def install_opencode_cmd(dest):
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
     if not arch:
         raise RuntimeError("unsupported architecture: %s" % machine)
-    musl = os.path.exists("/etc/alpine-release")
-    if not musl:
-        try:
-            out = subprocess.run(["ldd", "--version"], capture_output=True, text=True, timeout=5)
-            musl = "musl" in (out.stdout + out.stderr).lower()
-        except Exception:
-            musl = False
-    pkg = "opencode-linux-%s%s" % (arch, "-musl" if musl else "")
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        pkg = "opencode-darwin-%s" % arch
+        wanted_bins = ("opencode", "opencode-cli")
+    elif sys_name == "windows" or os.name == "nt":
+        pkg = "opencode-windows-%s" % arch
+        wanted_bins = ("opencode.exe", "opencode-cli.exe")
+    else:
+        musl = os.path.exists("/etc/alpine-release")
+        if not musl:
+            try:
+                out = subprocess.run(["ldd", "--version"], capture_output=True, text=True, timeout=5)
+                musl = "musl" in (out.stdout + out.stderr).lower()
+            except Exception:
+                musl = False
+        pkg = "opencode-linux-%s%s" % (arch, "-musl" if musl else "")
+        wanted_bins = ("opencode", "opencode-cli")
     headers = {"User-Agent": "opencode-ip-rotation/1"}
 
     def fetch(url, timeout=60):
@@ -1783,7 +1800,7 @@ def install_opencode_cmd(dest):
             members = [m for m in tar.getmembers() if m.isfile()]
             for member in sorted(members, key=lambda m: len(m.name)):
                 base = os.path.basename(member.name)
-                if base in ("opencode", "opencode-cli"):
+                if base in wanted_bins:
                     extracted = tar.extractfile(member)
                     if extracted is None:
                         continue
@@ -2067,7 +2084,9 @@ do_install() {
     if [ "${#created_now[@]}" -gt 0 ]; then
         local prior_dirs=()
         if [ -f "$CREATED_DIRS_FILE" ]; then
-            mapfile -t prior_dirs < "$CREATED_DIRS_FILE"
+            while IFS= read -r _dir; do
+                [ -n "$_dir" ] && prior_dirs+=("$_dir")
+            done < "$CREATED_DIRS_FILE"
         fi
         { printf '%s\n' "${prior_dirs[@]}" "${created_now[@]}"; } | sed '/^$/d' | sort -u > "$CREATED_DIRS_FILE"
     fi
@@ -2081,7 +2100,7 @@ do_install() {
             prev_exec=1
         fi
         if [ ! -L "$BIN_WRAPPER" ]; then
-            prev_mode=$(stat -c '%a' "$BIN_WRAPPER" 2>/dev/null || true)
+            prev_mode=$(stat -c '%a' "$BIN_WRAPPER" 2>/dev/null || stat -f '%Lp' "$BIN_WRAPPER" 2>/dev/null || true)
         fi
         cp -a "$BIN_WRAPPER" "$BACKUP_WRAPPER"
         if [ -n "$prev_mode" ]; then
@@ -2271,7 +2290,10 @@ do_uninstall() {
     done < <(managed_snapshot)
     local created_dirs=()
     if [ -f "$CREATED_DIRS_FILE" ]; then
-        mapfile -t created_dirs < <(sort -ru "$CREATED_DIRS_FILE")
+        local _dir
+        while IFS= read -r _dir; do
+            [ -n "$_dir" ] && created_dirs+=("$_dir")
+        done < <(sort -ru "$CREATED_DIRS_FILE")
         local cd
         for cd in "${created_dirs[@]}"; do
             [ -n "$cd" ] && snapshot+=("$cd")
